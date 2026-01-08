@@ -1,0 +1,99 @@
+-- IMPORTANT: As always, please back up your database before running a script like this.
+
+-- Start a transaction for safety. If anything fails, you can roll it back.
+START TRANSACTION;
+
+-- =================================================================
+-- PART 1: RESEQUENCE THE software_menu TABLE
+-- =================================================================
+
+-- Step 1: Create a PERMANENT mapping table to avoid MySQL temp table limitations.
+CREATE TABLE menu_id_mapping (
+    old_id INT NOT NULL PRIMARY KEY,
+    new_id INT NOT NULL
+);
+
+-- Step 2: Populate the mapping table with the old and new sequential IDs.
+INSERT INTO menu_id_mapping (old_id, new_id)
+SELECT 
+    id AS old_id,
+    ROW_NUMBER() OVER (ORDER BY id) AS new_id
+FROM software_menu
+WHERE valid = 1
+ORDER BY id;
+
+-- Step 3: Update the software_internal_link table to use the new menu IDs.
+UPDATE software_internal_link
+JOIN menu_id_mapping ON software_internal_link.menu_id = menu_id_mapping.old_id
+SET software_internal_link.menu_id = menu_id_mapping.new_id;
+
+-- Step 4: Create a new table structure identical to the original.
+CREATE TABLE software_menu_new LIKE software_menu;
+ALTER TABLE software_menu_new MODIFY id INT NOT NULL AUTO_INCREMENT, AUTO_INCREMENT = 1;
+
+-- Step 5: Insert data with new sequential IDs.
+INSERT INTO software_menu_new (
+    menu_name, menu_icon, route, parent_id, module_id, 
+    resource, crm_auto_access, sl_no, status, created_at, 
+    created_by, updated_at, updated_by, deleted_at, deleted_by, valid
+)
+SELECT 
+    m.menu_name, m.menu_icon, m.route, 
+    COALESCE(p.new_id, 0) AS parent_id, m.module_id, 
+    m.resource, m.crm_auto_access, m.sl_no, m.status, 
+    m.created_at, m.created_by, m.updated_at, m.updated_by, 
+    m.deleted_at, m.deleted_by, m.valid
+FROM software_menu m
+JOIN menu_id_mapping t ON m.id = t.old_id
+LEFT JOIN menu_id_mapping p ON m.parent_id = p.old_id
+ORDER BY t.new_id;
+
+-- Step 6: Drop the original table and rename the new one.
+DROP TABLE software_menu;
+RENAME TABLE software_menu_new TO software_menu;
+
+-- Step 7: Reset the auto-increment value for software_menu.
+SET @sql = CONCAT('ALTER TABLE software_menu AUTO_INCREMENT = ', (SELECT MAX(id) + 1 FROM software_menu));
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- Step 8: Clean up the menu mapping table.
+DROP TABLE menu_id_mapping;
+
+
+-- =================================================================
+-- PART 2: (NEW) RESEQUENCE THE software_internal_link TABLE
+-- =================================================================
+
+-- Step 9: Create a new table structure for internal links.
+CREATE TABLE software_internal_link_new LIKE software_internal_link;
+ALTER TABLE software_internal_link_new MODIFY id INT NOT NULL AUTO_INCREMENT, AUTO_INCREMENT = 1;
+
+-- Step 10: Insert all data into the new table. This will generate new sequential IDs.
+-- The menu_id column already contains the correct, new values from Part 1.
+INSERT INTO software_internal_link_new (
+    link_name, route, menu_id, resource, crm_auto_access, status, 
+    created_at, created_by, updated_at, updated_by, project_id, 
+    deleted_at, deleted_by, valid
+)
+SELECT 
+    link_name, route, menu_id, resource, crm_auto_access, status, 
+    created_at, created_by, updated_at, updated_by, project_id, 
+    deleted_at, deleted_by, valid
+FROM software_internal_link
+ORDER BY id; -- Optional: keep them in a similar order
+
+-- Step 11: Drop the original internal_link table and rename the new one.
+DROP TABLE software_internal_link;
+RENAME TABLE software_internal_link_new TO software_internal_link;
+
+-- Step 12: Reset the auto-increment value for software_internal_link.
+SET @sql = CONCAT('ALTER TABLE software_internal_link AUTO_INCREMENT = ', (SELECT MAX(id) + 1 FROM software_internal_link));
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+
+-- If all steps were successful, commit the changes.
+COMMIT;
